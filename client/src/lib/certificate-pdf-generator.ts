@@ -8,9 +8,27 @@ import {
   type CertificateTemplate,
 } from "../templates/certificate-template";
 
+import type { CertificateType } from "../pages/certificate-generator";
+
+// Map certType to title string for PDF
+const CERT_TYPE_PDF_TITLES: Record<CertificateType, string> = {
+  completion:    "CERTIFICATE OF COMPLETION",
+  excellence:    "CERTIFICATE OF EXCELLENCE",
+  achievement:   "CERTIFICATE OF ACHIEVEMENT",
+  participation: "CERTIFICATE OF PARTICIPATION",
+  appreciation:  "CERTIFICATE OF APPRECIATION",
+  merit:         "CERTIFICATE OF MERIT",
+  honor:         "HONOR CERTIFICATE",
+  internship:    "INTERNSHIP CERTIFICATE",
+  training:      "TRAINING COMPLETION CERTIFICATE",
+};
+
 export const generateCertificatePDF = async (
   certificate: CertificateData,
-  template: CertificateTemplate = defaultCertificateTemplate
+  template: CertificateTemplate = defaultCertificateTemplate,
+  certType: CertificateType = "completion",
+  templateFile?: File,
+  templateUrl?: string // NEW
 ): Promise<Blob> => {
   const pdf = new jsPDF({
     orientation: template.orientation,
@@ -20,8 +38,6 @@ export const generateCertificatePDF = async (
 
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
-
-  const backgroundImage = "/BGF.png";
 
   const loadImage = (
     src: string,
@@ -64,40 +80,65 @@ export const generateCertificatePDF = async (
       img.src = src;
     });
 
+  // Load background: uploaded template file takes priority over default /BGF.png
+  const loadBackground = async (): Promise<{
+  dataUrl: string;
+  width: number;
+  height: number;
+}> => {
+  if (templateFile) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+
+      reader.onload = (e) => {
+        const dataUrl = e.target?.result as string;
+        const img = new Image();
+
+        img.onload = () =>
+          resolve({
+            dataUrl,
+            width: img.width,
+            height: img.height,
+          });
+
+        img.onerror = reject;
+        img.src = dataUrl;
+      };
+
+      reader.onerror = reject;
+      reader.readAsDataURL(templateFile);
+    });
+  }
+
+  if (templateUrl) {
+    return loadImage(templateUrl, 3000, 2000, 1.0, "jpeg");
+  }
+
+  throw new Error("No template uploaded. Please upload a certificate template.");
+};
+
   try {
-    const [bg] = await Promise.all([
-      loadImage(backgroundImage, 3000, 2000, 1.0, "jpeg"), // background as jpeg
-    ]);
-    pdf.addImage(bg.dataUrl, "jpeg", 0, 0, pageWidth, pageHeight);
+    const bg = await loadBackground();
+    pdf.addImage(bg.dataUrl, "JPEG", 0, 0, pageWidth, pageHeight);
 
     const outerMargin = 11;
     const innerMargin = 27;
 
-    // Outer border
-    pdf.setDrawColor(18, 24, 66);
-    pdf.setLineWidth(10);
-    pdf.rect(
-      outerMargin,
-      outerMargin,
-      pageWidth - 2 * outerMargin,
-      pageHeight - 2 * outerMargin
-    );
+    // // Outer border
+    // pdf.setDrawColor(18, 24, 66);
+    // pdf.setLineWidth(10);
+    // pdf.rect(outerMargin, outerMargin, pageWidth - 2 * outerMargin, pageHeight - 2 * outerMargin);
 
-    // Inner border
-    pdf.setDrawColor(2, 132, 199);
-    pdf.setLineWidth(1.5);
-    pdf.rect(
-      innerMargin,
-      innerMargin,
-      pageWidth - 2 * innerMargin,
-      pageHeight - 2 * innerMargin
-    );
+    // // Inner border
+    // pdf.setDrawColor(2, 132, 199);
+    // pdf.setLineWidth(1.5);
+    // pdf.rect(innerMargin, innerMargin, pageWidth - 2 * innerMargin, pageHeight - 2 * innerMargin);
 
-    // Title
+    // Title — dynamic from certType
     pdf.setFont("helvetica", "bold");
     pdf.setTextColor(18, 24, 66);
     pdf.setFontSize(28);
-    const title = "CERTIFICATE OF COMPLETION";
+    const title = CERT_TYPE_PDF_TITLES[certType] ?? "CERTIFICATE OF COMPLETION";
     const titleWidth = pdf.getTextWidth(title);
     pdf.text(title, (pageWidth - titleWidth) / 2, 180);
 
@@ -112,19 +153,12 @@ export const generateCertificatePDF = async (
     pdf.setFont("helvetica", "bold");
     pdf.setFontSize(36);
     pdf.setTextColor(4, 40, 91);
-    pdf.text(certificate.recipientName, pageWidth / 2, 250 + yOffset, {
-      align: "center",
-    });
+    pdf.text(certificate.recipientName, pageWidth / 2, 250 + yOffset, { align: "center" });
 
     // Line under name
     pdf.setDrawColor(0, 0, 0);
     pdf.setLineWidth(2);
-    pdf.line(
-      pageWidth / 2 - 175,
-      260 + yOffset,
-      pageWidth / 2 + 175,
-      260 + yOffset
-    );
+    pdf.line(pageWidth / 2 - 175, 260 + yOffset, pageWidth / 2 + 175, 260 + yOffset);
 
     // Certificate text
     pdf.setFont("helvetica", "normal");
@@ -138,48 +172,17 @@ export const generateCertificatePDF = async (
 
     const textWidth = pageWidth - 170;
     const splitText = pdf.splitTextToSize(certificateText, textWidth);
-
     const lineHeight = 25;
     let startY = 290 + yOffset;
 
-    pdf.setFontSize(16);
-    pdf.setTextColor(51, 65, 85);
-    splitText.forEach((line, i) => {
-      pdf.text(line, pageWidth / 2, startY + i * lineHeight, {
-        align: "center",
-      });
+    splitText.forEach((line: string, i: number) => {
+      pdf.text(line, pageWidth / 2, startY + i * lineHeight, { align: "center" });
     });
 
-    // ----------------------------
-    // QR Code Section change be in production ==========
-    // ----------------------------
-    const qrUrl = `http://localhost:3000/certificate-validation?certificateId=${certificate.certificateId}`;
+  
 
-    // const qrUrl = `https://tarcin.in/certificate-validation?certificateId=${certificate.certificateId}`;
-    const qrDataUrl = await QRCode.toDataURL(qrUrl);
-
-    const qrSize = 80; // px
-    const qrX = 40;
-    const qrY = pageHeight - 160; // position above certificate ID
-    pdf.addImage(qrDataUrl, "PNG", qrX, qrY, qrSize, qrSize);
-
-    // ----------------------------
-    // Certificate footer
-    // ----------------------------
-    pdf.setFont("courier", "normal");
-    pdf.setFontSize(10);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text(`Certificate ID: ${certificate.certificateId}`, 40, pageHeight - 70);
-    pdf.text(
-      `Issue Date: ${dayjs(certificate.createdAt ?? Date.now()).format(
-        "DD/MM/YYYY"
-      )}`,
-      40,
-      pageHeight - 55
-    );
-
-    return pdf.output("blob", { compress: false });
-
+    // Save the PDF
+    return pdf.output("blob");
   } catch (error) {
     console.error("Error generating PDF:", error);
     return new Blob();

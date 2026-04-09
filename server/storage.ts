@@ -214,6 +214,20 @@ export class DatabaseStorage implements IStorage {
       .limit(limit)
       .offset(offset);
   }
+  // delete method 
+  async deleteCertificate(id: string) {
+  await db.delete(certificates).where(eq(certificates.id, id));
+}
+
+async deleteLetter(id: string) {
+  await db.delete(letters).where(eq(letters.id, id));
+}
+
+async deleteBatchWithDocuments(batchId: string) {
+  await db.delete(certificates).where(eq(certificates.batchId, batchId));
+  await db.delete(letters).where(eq(letters.batchId, batchId));
+  await db.delete(batches).where(eq(batches.id, batchId));
+}
 
 
 

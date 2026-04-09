@@ -7,8 +7,24 @@ import multer from "multer";
 import { v4 as uuid } from 'uuid';
 import bcrypt from "bcrypt"; // if passwords are hashed
 
+import path from "path";
+import fs from "fs";
+
+
 const upload = multer({ storage: multer.memoryStorage() });
 
+const templateStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const dir = path.join(process.cwd(), "uploads/templates");
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    cb(null, dir);
+  },
+  filename: (req, file, cb) => {
+    cb(null, `${Date.now()}-${file.originalname}`);
+  },
+});
+
+const uploadTemplate = multer({ storage: templateStorage });
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Certificate count route - MUST be before :id route
@@ -17,6 +33,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const count = await storage.getCertificatesCount(search);
     res.json({ count });
   });
+
+ app.post("/api/templates/upload", uploadTemplate.single("template"), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: "No template uploaded" });
+
+    const templateUrl = `http://localhost:5000/uploads/templates/${req.file.filename}`;
+
+    res.json({ templateUrl });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Template upload failed" });
+  }
+});
 
   // Certificate routes
   app.get("/api/certificates", async (req, res) => {
@@ -81,112 +110,199 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Bulk certificate creation from CSV
-  app.post('/api/certificates/bulk', upload.single('csv'), async (req, res) => {
+  // Bulk certificate creation from CSV
+  app.post(
+  "/api/certificates/bulk",
+  upload.fields([{ name: "csv", maxCount: 1 }]),
+  async (req, res) => {
     try {
-      if (!req.file) {
+      const files = req.files as { [fieldname: string]: Express.Multer.File[] };
+
+      if (!files || !files.csv || files.csv.length === 0) {
         return res.status(400).json({ error: "No CSV file provided" });
       }
 
-      const csvContent = req.file.buffer.toString('utf-8');
-      const lines = csvContent.split('\n').filter(line => line.trim());
+      const csvFile = files.csv[0];
+      const csvContent = csvFile.buffer.toString("utf-8");
+
+      const lines = csvContent.split("\n").filter((line) => line.trim());
       if (lines.length < 2) {
         return res.status(400).json({ error: "CSV file must have at least one data row" });
       }
 
-      const headers = lines[0].split(',').map(h => h.trim());
-
-      const requiredHeaders = ['Name', 'Course', 'Department', 'College', 'Duration'];
-      const missingHeaders = requiredHeaders.filter(h => !headers.includes(h));
-      if (missingHeaders.length > 0) {
-        return res.status(400).json({
-          error: `Missing required columns: ${missingHeaders.join(', ')}`
-        });
-      }
-
+      // Read from body
+      const templateUrl = req.body.templateUrl;
+      const certType = req.body.certType || "completion";
       const yearRaw = req.body.year;
       const courseCode = req.body.courseCode;
 
-      // Validate year
-      const year = parseInt(yearRaw, 10);
-      if (isNaN(year)) {
-        return res.status(400).json({ error: "Invalid or missing 'year' field" });
+      if (!templateUrl) {
+        return res.status(400).json({ error: "templateUrl missing" });
       }
 
       if (!courseCode) {
         return res.status(400).json({ error: "Missing 'courseCode' field" });
       }
 
-      // Create batch record
+      const year = parseInt(yearRaw, 10);
+      if (isNaN(year)) {
+        return res.status(400).json({ error: "Invalid or missing 'year' field" });
+      }
+
+      // Normalize headers
+      const headers = lines[0].split(",").map((h) => h.trim().toLowerCase());
+
+      const requiredHeaders = ["name", "course", "department", "college", "duration"];
+      const missingHeaders = requiredHeaders.filter((h) => !headers.includes(h));
+
+      if (missingHeaders.length > 0) {
+        return res.status(400).json({
+          error: `Missing required columns: ${missingHeaders.join(", ")}`,
+        });
+      }
+
+      // Create batch
       const batch = await storage.createBatch({
         id: uuid(),
-        name: req.file.originalname.replace('.csv', ''),
-        type: 'certificate',
-        csvFileName: req.file.originalname,
+        name: csvFile.originalname.replace(".csv", ""),
+        type: `certificate-${certType}`,
+        csvFileName: csvFile.originalname,
         totalDocuments: lines.length - 1,
-        createdAt: new Date()
+        createdAt: new Date(),
       });
 
-      // Get starting sequence for this year + courseCode
       const sequenceStart = await storage.getNextCertificateSequence(year, courseCode);
       let sequence = sequenceStart;
-      const certificatesToCreate = [];
 
-      // Process each CSV data row
+      const certificatesToCreate: any[] = [];
+
       for (let i = 1; i < lines.length; i++) {
-        const data = lines[i].split(',').map(d => d.trim());
+        const data = lines[i].split(",").map((d) => d.trim());
         const row: Record<string, string> = {};
+
         headers.forEach((header, idx) => {
-          row[header] = data[idx] || '';
+          row[header] = data[idx] || "";
         });
 
-        // Parse DOB from CSV (match multiple possible headers)
-        const dobValue = row.DOB || row.dob || row.DateOfBirth || row.dateofbirth;
-        const dob = dobValue ? new Date(dobValue.split('-').reverse().join('-')) : undefined;
-        // This converts 'DD-MM-YYYY' to 'YYYY-MM-DD' for proper Date parsing
+        // Parse DOB safely
+        const dobValue = row["dob"] || row["dateofbirth"] || row["date_of_birth"];
+        let dob: Date | undefined = undefined;
 
-        if (row.Name && row.Course) {
-          const certificateId = `TR-${year}/${courseCode}/${sequence.toString().padStart(5, '0')}`;
+        if (dobValue && dobValue.trim() !== "") {
+          const clean = dobValue.trim();
+
+          if (/^\d{2}-\d{2}-\d{4}$/.test(clean)) {
+            const [dd, mm, yyyy] = clean.split("-");
+            dob = new Date(`${yyyy}-${mm}-${dd}`);
+          } else if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+            dob = new Date(clean);
+          } else {
+            const parsed = new Date(clean);
+            if (!isNaN(parsed.getTime())) dob = parsed;
+          }
+
+          if (dob && isNaN(dob.getTime())) dob = undefined;
+        }
+
+        if (row.name && row.course) {
+          const certificateId = `TR-${year}/${courseCode}/${sequence
+            .toString()
+            .padStart(5, "0")}`;
 
           certificatesToCreate.push({
             id: uuid(),
             certificateId,
-            recipientName: row.Name,
-            course: row.Course,
+            recipientName: row.name,
+            course: row.course,
             courseCode,
-            department: row.Department || '',
-            college: row.College || '',
-            duration: row.Duration || '',
-            content: row.Content || '',
-            dob,          // <-- make sure dob is included here
+            department: row.department || "",
+            college: row.college || "",
+            duration: row.duration || "",
+            content: row.content || "",
+            dob,
             batchId: batch.id,
-            createdAt: new Date()
+            createdAt: new Date(),
+            templateUrl,
           });
 
-          sequence++; // increment sequence for next certificate
-        } else {
-          console.warn(`Skipping row due to missing Name or Course:`, row);
+          sequence++;
         }
       }
 
+      console.log("Certificates to create:", certificatesToCreate.length);
 
+      if (certificatesToCreate.length === 0) {
+        return res.status(400).json({
+          error: "No valid rows found in CSV. Check headers and data.",
+        });
+      }
 
-      // Save certificates in bulk
       const createdCertificates = await storage.createCertificates(certificatesToCreate);
 
-      // Update certificate sequence with last used sequence number
       await storage.updateCertificateSequence(year, courseCode, sequence - 1);
 
       res.status(201).json({
         batch,
         certificates: createdCertificates,
-        count: createdCertificates.length
+        count: createdCertificates.length,
       });
-
     } catch (error) {
-      console.error('Bulk certificate creation error:', error);
+      console.error("Bulk certificate creation error:", error);
       res.status(500).json({ error: "Failed to process bulk certificates" });
     }
-  });
+  }
+);
+
+
+//delete certificate 
+app.delete("/api/certificates/:id", async (req, res) => {
+  try {
+    const id = req.params.id;
+
+    const cert = await storage.getCertificate(id);
+    if (!cert) return res.status(404).json({ error: "Certificate not found" });
+
+    await storage.deleteCertificate(id);
+
+    res.json({ message: "Certificate deleted successfully" });
+  } catch (error) {
+    console.error("Delete certificate error:", error);
+    res.status(500).json({ error: "Failed to delete certificate" });
+  }
+});
+
+
+//delete letter
+app.delete("/api/letters/:id", async (req, res) => {
+  try {
+    const id = req.params.id;
+
+    const letter = await storage.getLetter(id);
+    if (!letter) return res.status(404).json({ error: "Letter not found" });
+
+    await storage.deleteLetter(id);
+
+    res.json({ message: "Letter deleted successfully" });
+  } catch (error) {
+    console.error("Delete letter error:", error);
+    res.status(500).json({ error: "Failed to delete letter" });
+  }
+});
+
+//delete batch
+app.delete("/api/batches/:id", async (req, res) => {
+  try {
+    const batchId = req.params.id;
+
+    await storage.deleteBatchWithDocuments(batchId);
+
+    res.json({ message: "Batch deleted successfully" });
+  } catch (error) {
+    console.error("Delete batch error:", error);
+    res.status(500).json({ error: "Failed to delete batch" });
+  }
+});
+
 
   // Letter count route - MUST be before :id route
   app.get("/api/letters/count", async (req, res) => {
@@ -263,16 +379,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Bulk letter creation from CSV
   app.post("/api/letters/bulk", upload.single('csv'), async (req, res) => {
     try {
-      if (!req.file) {
+      const files = req.files as { [fieldname: string]: Express.Multer.File[] };
+
+      if (!files || !files.csv || files.csv.length === 0) {
         return res.status(400).json({ error: "No CSV file provided" });
       }
 
-      const letterType = (req.body.letterType || '').toLowerCase();
-      if (!['offer', 'completion'].includes(letterType)) {
-        return res.status(400).json({ error: "Invalid letter type. Use 'offer' or 'completion'." });
-      }
+      const csvFile = files.csv[0];
+      const templateFile = files.template ? files.template[0] : null;
 
-      const csvContent = req.file.buffer.toString('utf-8');
+      const templateNotes = req.body.templateNotes || "";
+      const csvContent = csvFile.buffer.toString("utf-8");
       const lines = csvContent.split('\n').filter(line => line.trim());
 
       if (lines.length < 2) {
@@ -306,9 +423,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Create batch entry in DB
       const batch = await storage.createBatch({
         id: uuid(),
-        name: req.file.originalname.replace('.csv', ''),
+        name: csvFile.originalname.replace(".csv", ""),
         type: `letter-${letterType}`,
-        csvFileName: req.file.originalname,
+        csvFileName: csvFile.originalname,
         totalDocuments: lines.length - 1,
         createdAt: new Date(),
       });
@@ -405,7 +522,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.json({ count });
   });
 
-  app.post("/login", async (req, res) => {
+  app.post("/apiv1/login", async (req, res) => {
     try {
       const { username, password } = req.body;
       if (!username || !password) {

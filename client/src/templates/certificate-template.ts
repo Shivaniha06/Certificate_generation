@@ -132,4 +132,4 @@ export const elegantCertificateTemplate: CertificateTemplate = {
     background: [255, 255, 255]  // White
   },
   title: 'CERTIFICATE OF EXCELLENCE'
-};
+}; 

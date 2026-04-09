@@ -17,6 +17,7 @@ export const certificates = pgTable("certificates", {
   certificateId: text("certificate_id").notNull().unique(),
   recipientName: text("recipient_name").notNull(),
   dob: timestamp("dob", { mode: "date" }),
+  templateUrl: text("template_url"),
   course: text("course").notNull(),
   courseCode: varchar("course_code").notNull(),
   department: text("department"),
@@ -99,7 +100,7 @@ export const insertUserSchema = createInsertSchema(users).pick({ username: true,
 
 export const insertCertificateSchema = createInsertSchema(certificates)
   .omit({ id: true, createdAt: true })
-  .extend({ certificateId: z.string().optional(), courseCode: z.string(), dob: z.string().optional() });
+  .extend({ certificateId: z.string().optional(), templateUrl: z.string().optional(),courseCode: z.string(), dob: z.string().optional() });
 
 export const insertLetterSchema = createInsertSchema(letters)
   .omit({ id: true, createdAt: true })

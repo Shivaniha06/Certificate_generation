@@ -1,6 +1,6 @@
 import { useState, FormEvent } from "react";
 import { useLocation } from "wouter";
-
+import React from "react";
 export const Login = () => {
   const [, setLocation] = useLocation();
   const [username, setUsername] = useState("");
@@ -12,7 +12,7 @@ export const Login = () => {
 
     try {
       // Call your backend API to check username/password in Neon DB
-      const response = await fetch("/apiv1/login", {
+      const response = await fetch("http://localhost:5000/apiv1/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username, password }),
